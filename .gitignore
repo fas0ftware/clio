@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# Secrets never go into git
+.env
+.env.*
+token
+*.token
+
+# Real data and the reports made from it
+*.csv
+*.html

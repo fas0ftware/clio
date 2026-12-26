@@ -1,0 +1,21 @@
+[project]
+name = "clio"
+version = "0.1.0"
+description = "Turn a CSV file into one readable, self-contained HTML report with charts"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+clio = "clio.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["clio"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
