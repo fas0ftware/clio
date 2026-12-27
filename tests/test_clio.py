@@ -1,11 +1,13 @@
+import io
 import re
+import zipfile
 from datetime import date
 from xml.etree import ElementTree
 
 import pytest
 
 from clio import __main__ as cli
-from clio import demo
+from clio import demo, xlsx
 from clio.insight import after, analyse, histogram, over_time
 from clio.render import Report
 from clio.table import TableError, classify, numbers, outliers, read
@@ -134,3 +136,86 @@ def test_command_line(tmp_path, capsys):
     assert cli.main([str(tmp_path / "none.csv")]) == 1
     with pytest.raises(SystemExit):
         cli.main([])
+
+
+# --- Excel -----------------------------------------------------------------------
+def excel(sheets, shared=(), styles=(0, 14, 164, 2), book="", extra=None, strict=False):
+    """A small .xlsx: sheets is [(name, sheetData XML, state)]."""
+    rel = "http://purl.oclc.org/ooxml/officeDocument/relationships" if strict else "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    main = "http://purl.oclc.org/ooxml/spreadsheetml/main" if strict else "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    pack = "http://schemas.openxmlformats.org/package/2006/relationships"
+    parts = {
+        "_rels/.rels": f'<Relationships xmlns="{pack}"><Relationship Id="r1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>',
+        "xl/workbook.xml": f'<workbook xmlns="{main}" xmlns:r="{rel}">{book}<sheets>' + "".join(
+            f'<sheet name="{n}" sheetId="{i}" r:id="s{i}"{" state=" + chr(34) + st + chr(34) if st else ""}/>' for i, (n, _, st) in enumerate(sheets, 1)) + "</sheets></workbook>",
+        "xl/_rels/workbook.xml.rels": f'<Relationships xmlns="{pack}">' + "".join(
+            f'<Relationship Id="s{i}" Type="{rel}/worksheet" Target="{"/xl/" if i % 2 else ""}worksheets/sheet{i}.xml"/>' for i in range(1, len(sheets) + 1))
+            + f'<Relationship Id="x" Type="{rel}/sharedStrings" Target="sharedStrings.xml"/><Relationship Id="y" Type="{rel}/styles" Target="styles.xml"/></Relationships>',
+        "xl/sharedStrings.xml": f'<sst xmlns="{main}">' + "".join(f"<si>{s}</si>" for s in shared) + "</sst>",
+        "xl/styles.xml": f'<styleSheet xmlns="{main}"><numFmts><numFmt numFmtId="164" formatCode="dd\\.mm\\.yyyy hh:mm"/></numFmts><cellStyleXfs><xf numFmtId="14"/></cellStyleXfs><cellXfs>'
+            + "".join(f'<xf numFmtId="{n}"/>' for n in styles) + "</cellXfs></styleSheet>",
+        **{f"xl/worksheets/sheet{i}.xml": f'<worksheet xmlns="{main}"><sheetData>{d}</sheetData></worksheet>' for i, (_, d, _) in enumerate(sheets, 1)},
+        **(extra or {})}
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, xml in parts.items():
+            z.writestr(name, xml)
+    return out.getvalue()
+
+
+SALES = ('<row r="2"><c r="B2" t="inlineStr"><is><t>Satış raporu</t></is></c></row>'
+         '<row r="4"><c r="B4" t="s"><v>0</v></c><c r="C4" t="s"><v>1</v></c><c r="D4" t="inlineStr"><is><t>Tutar</t></is></c></row>'
+         '<row r="5"><c r="B5" s="1"><v>46387</v></c><c r="C5" t="s"><v>2</v></c><c r="D5"><f>1+1</f><v>1.234</v></c></row>'
+         '<row r="6"><c r="B6" s="2"><v>46388.4375</v></c><c r="D6"><v>2.5E3</v></c></row>'
+         '<row r="7"/><row r="8"><c r="B8" s="1"><v>46389</v></c><c r="C8" t="str"><v>Çay</v></c><c r="D8" t="e"><v>#DIV/0!</v></c></row>')
+WORDS_IN = ("<t>Tarih</t>", "<t>Ürün</t>", "<r><t>Kah</t></r><r><t>ve</t></r><rPh><t>no</t></rPh>")
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_excel_sheet(strict):
+    t = read(excel([("Boş", "", ""), ("Gizli", SALES, "hidden"), ("Satış", SALES, ""), ("Öbür", SALES, "")], WORDS_IN, strict=strict))
+    assert (t.sheet, t.other_sheets, t.rows, t.ragged) == ("Satış", ["Boş", "Öbür"], 3, 0)
+    assert [(c.name, c.kind) for c in t.columns] == [("Tarih", "date"), ("Ürün", "category"), ("Tutar", "number")]
+    assert t.columns[0].values == [date(2026, 12, 31), date(2027, 1, 1), date(2027, 1, 2)]
+    assert t.columns[1].values == ["Kahve", None, "Çay"]
+    assert t.columns[2].values == [1.234, 2500, None], "1.234 from a number cell is not 1,234"
+
+
+def test_excel_details():
+    old = excel([("a", '<row><c t="inlineStr"><is><t>d</t></is></c><c t="inlineStr"><is><t>n</t></is></c></row><row><c s="1"><v>0</v></c><c><v>1</v></c></row>', "")],
+                book='<workbookPr date1904="1"/>')
+    assert read(old).columns[0].values == [date(1904, 1, 1)], "Excel for Mac once counted from 1904"
+    assert [xlsx.is_date_format(f) for f in ("yyyy-mm-dd", 'd" gün"', "[$-41F]d mmmm yyyy", "h:mm", '0.00" days"', "[Red]0.00", "General")] == [True] * 3 + [False] * 4
+    assert [xlsx._number(v, False, None) for v in ("12", "0.1", "-3.50", "1e-7", "0.30000000000000004", "x")] == ["12", "0.1", "-3.5", "0.0000001", "0.3", "x"]
+    with pytest.raises(TableError, match="there are: a"):
+        read(old, sheet="b")
+    with pytest.raises(TableError, match="only an Excel"):
+        read(b"a,b\n1,2\n", sheet="b")
+    with pytest.raises(TableError, match="old .xls"):
+        read(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 600)
+
+
+def test_hostile_excel(monkeypatch):
+    bomb = '<!DOCTYPE x [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;">]><worksheet><sheetData><row><c t="str"><v>&b;</v></c></row></sheetData></worksheet>'
+    with pytest.raises(TableError, match="document type"):
+        read(excel([("a", "", "")], extra={"xl/worksheets/sheet1.xml": bomb}))
+    good = excel([("a", SALES, "")], WORDS_IN)
+    for bad in (excel([("a", '<row><c r="ZZZZZZ1"><v>1</v></c></row>', "")]), excel([("a", '<row><c s="x"><v>1</v></c></row>', "")]),
+                excel([("a", SALES, "hidden")], WORDS_IN), good[:len(good) // 2]):
+        with pytest.raises(TableError):
+            read(bad)
+    for i in range(0, len(good), 7):       # one damaged byte: a table or a plain error, never a crash
+        try:
+            read(good[:i] + bytes([good[i] ^ 0x55]) + good[i + 1:])
+        except TableError:
+            pass
+    monkeypatch.setattr(xlsx, "MAX_XML", 500)
+    with pytest.raises(TableError, match="too large"):
+        read(good)
+
+
+def test_excel_on_the_command_line(tmp_path, capsys):
+    f = tmp_path / "s.xlsx"
+    f.write_bytes(excel([("Ocak", SALES, ""), ("Şubat", SALES, "")], WORDS_IN))
+    assert cli.main([str(f), "--sheet", "şubat", "--lang", "tr"]) == 0
+    assert "also there: Ocak" in capsys.readouterr().out and "s.xlsx (Şubat)" in (tmp_path / "s.html").read_text()
