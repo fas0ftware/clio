@@ -1,4 +1,4 @@
-"""Read a CSV the way people really export them, and work out what each column holds."""
+"""Read a CSV (or an Excel sheet) the way people really export them, and work out what each column holds."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ import statistics
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
+
+from . import xlsx
 
 MAX_BYTES = 200 * 1024 * 1024
 EMPTY = {"", "-", "n/a", "na", "null", "none", "nan", "yok"}
@@ -38,6 +40,8 @@ class Table:
     rows: int
     duplicates: int
     ragged: int               # rows with too few or too many cells
+    sheet: str = ""           # Excel only: the sheet that was read, and the ones that were not
+    other_sheets: list = field(default_factory=list)
 
     def column(self, name: str) -> Column:
         for c in self.columns:
@@ -72,16 +76,32 @@ def delimiter(text: str) -> str:
     return best
 
 
-def read(raw: bytes, decimal: str = "") -> Table:
-    if len(raw) > MAX_BYTES:
-        raise TableError("the file is larger than 200 MB")
+def csv_lines(raw: bytes) -> list[list[str]]:
     text = decode(raw)
     if "\0" in text:
-        raise TableError("this does not look like a text file (an .xlsx must be saved as CSV first)")
+        raise TableError("this is neither a CSV nor an .xlsx file")
     try:
-        lines = [r for r in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter(text)) if any(c.strip() for c in r)]
+        return [r for r in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter(text)) if any(c.strip() for c in r)]
     except csv.Error as exc:
         raise TableError(f"cannot read the CSV: {exc}") from None
+
+
+def read(raw: bytes, decimal: str = "", sheet: str = "") -> Table:
+    if len(raw) > MAX_BYTES:
+        raise TableError("the file is larger than 200 MB")
+    if xlsx.is_old_excel(raw):
+        raise TableError("an old .xls file or one with a password: open it in Excel and save it as .xlsx without a password")
+    tab, others = "", []
+    if xlsx.is_xlsx(raw):
+        try:
+            lines, tab, tabs = xlsx.read(raw, sheet)
+        except xlsx.XlsxError as exc:
+            raise TableError(str(exc)) from None
+        others = [n for n in tabs if n != tab]
+    elif sheet:
+        raise TableError("only an Excel file has sheets")
+    else:
+        lines = csv_lines(raw)
     if len(lines) < 2:
         raise TableError("the file needs a header row and at least one row of data")
     names: list[str] = []
@@ -95,7 +115,7 @@ def read(raw: bytes, decimal: str = "") -> Table:
     ragged = sum(len(r) != width for r in body)
     body = [[c.strip() for c in (r + [""] * width)[:width]] for r in body]
     duplicates = len(body) - len({tuple(r) for r in body})
-    return Table([classify(n, [r[i] for r in body], decimal) for i, n in enumerate(names)], len(body), duplicates, ragged)
+    return Table([classify(n, [r[i] for r in body], decimal) for i, n in enumerate(names)], len(body), duplicates, ragged, tab, others)
 
 
 def classify(name: str, cells: list[str], decimal: str = "") -> Column:
