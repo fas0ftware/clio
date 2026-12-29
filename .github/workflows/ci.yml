@@ -24,6 +24,7 @@ jobs:
       - name: Demo smoke test
         run: |
           python -m clio --demo -o /tmp/report.html
+          python -m clio --demo against -o /tmp/against.html
           grep -q "<svg" /tmp/report.html
 
   security:

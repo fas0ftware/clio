@@ -1,7 +1,7 @@
 import io
 import re
 import zipfile
-from datetime import date
+from datetime import date, timedelta
 from xml.etree import ElementTree
 
 import pytest
@@ -11,6 +11,7 @@ from clio import demo, xlsx
 from clio.insight import after, analyse, histogram, over_time
 from clio.render import Report
 from clio.table import TableError, classify, numbers, outliers, read
+from clio.versus import compare
 from clio.words import WORDS
 
 
@@ -219,3 +220,96 @@ def test_excel_on_the_command_line(tmp_path, capsys):
     f.write_bytes(excel([("Ocak", SALES, ""), ("Şubat", SALES, "")], WORDS_IN))
     assert cli.main([str(f), "--sheet", "şubat", "--lang", "tr"]) == 0
     assert "also there: Ocak" in capsys.readouterr().out and "s.xlsx (Şubat)" in (tmp_path / "s.html").read_text()
+
+
+def rows(first, last, amount=1, step=1, what="A"):
+    out, d = "Date,What,Total\n", first
+    while d <= last:
+        out += f"{d},{what},{amount}\n"
+        d += timedelta(days=step)
+    return read(out.encode())
+
+
+def versus(new, old, **kw):
+    return compare(new, old, analyse(new), **kw)
+
+
+def test_a_part_of_a_year_is_not_compared_with_a_whole_one():
+    v = versus(rows(date(2026, 1, 1), date(2026, 3, 31), 2), rows(date(2025, 1, 1), date(2025, 12, 31), 1))
+    assert (sum(v.new_values), sum(v.old_values)) == (180, 90) and v.left_out == (0, 275)
+    assert v.old_span == (date(2025, 1, 1), date(2025, 3, 31)) and v.step == "week"
+    assert sum(p.new for p in v.series) == 180 and sum(p.old for p in v.series) == 90
+    v = versus(rows(date(2026, 1, 1), date(2026, 8, 15)), rows(date(2025, 3, 1), date(2025, 12, 31)))
+    assert v.new_span == (date(2026, 3, 1), date(2026, 8, 15)) and v.old_span == (date(2025, 3, 1), date(2025, 8, 15))
+    assert v.step == "week" and v.left_out == (59, 138)
+
+
+def test_months_are_matched_from_their_first_day():
+    v = versus(rows(date(2026, 3, 1), date(2026, 3, 31)), rows(date(2026, 2, 1), date(2026, 2, 28)))
+    assert (len(v.new_values), len(v.old_values), v.left_out) == (31, 28, (0, 0)), "a short month is a whole month"
+    assert [p.label for p in v.series][:2] == [(date(2026, 3, 1), date(2026, 2, 1)), (date(2026, 3, 2), date(2026, 2, 2))]
+    v = versus(rows(date(2026, 7, 1), date(2026, 12, 31)), rows(date(2026, 1, 1), date(2026, 6, 30)))
+    assert (len(v.new_values), len(v.old_values)) == (184, 181)
+
+
+def test_the_same_dates_and_leap_days():
+    v = versus(rows(date(2026, 1, 1), date(2026, 6, 30)), rows(date(2026, 1, 1), date(2026, 6, 30), 3))
+    assert v.left_out == (0, 0) and sum(v.old_values) == 543 and all(p.label[0] == p.label[1] for p in v.series)
+    v = versus(rows(date(2025, 1, 1), date(2025, 12, 31)), rows(date(2024, 1, 1), date(2024, 12, 31)))
+    assert (len(v.new_values), len(v.old_values), v.step) == (365, 366, "month")
+    assert (v.series[1].new, v.series[1].old) == (28, 29), "29 February stays in February"
+
+
+def test_groups_side_by_side_keep_the_total():
+    new = read(("g,n\n" + "".join(f"g{i},{i}\n" for i in range(1, 12)) + "fresh,50\n,7\n").encode())
+    old = read(("n,g\n" + "".join(f"{i * 2},g{i}\n" for i in range(1, 12)) + "90,gone\n").encode())
+    v = versus(new, old)
+    name, pairs = v.groups[0]
+    assert name == "g" and [p.label for p in pairs[:2]] == ["gone", "fresh"] and pairs[-1].other and len(pairs) == 9
+    assert sum(p.new for p in pairs) == 66 + 50 and sum(p.old for p in pairs) == 132 + 90
+    assert pairs[1].change is None and pairs[0].change == -100 and v.series == []
+
+
+def test_older_file_with_other_columns():
+    new = read(b"Date,City,Total\n2026-01-01,A,5\n2026-02-01,B,6\n")
+    with pytest.raises(TableError, match="no column called 'Total'"):
+        versus(new, read(b"Date,Sum\n2025-01-01,5\n"))
+    with pytest.raises(TableError, match="older file"):
+        versus(new, read(b"Date,Total\n2025-01-01,five\n"))
+    v = versus(new, read(b"City,total\nA,5\n"))
+    assert v.series == [] and v.groups[0][0] == "City" and sum(v.new_values) == 11, "no dates there: everything is compared"
+    with pytest.raises(TableError, match="Date"):
+        versus(new, read(b"City,Total\nA,5\n"), by_hand=True)
+
+
+def test_rows_without_a_date_are_left_out_and_counted():
+    body = "".join(f"2026-01-{i:02d},1\n" for i in range(1, 31))
+    v = versus(read(("Date,Total\n" + body + ",100\n").encode()), read(("Date,Total\n" + body.replace("2026", "2025")).encode()))
+    assert sum(v.new_values) == 30 and v.undated == (1, 0)
+
+
+@pytest.mark.parametrize("lang", ["en", "tr"])
+def test_versus_report(tmp_path, capsys, lang):
+    a, b, out = tmp_path / "new.csv", tmp_path / "old.csv", tmp_path / "r.html"
+    a.write_text("Date,<b>x</b>,Total\n2026-01-05,<script>1</script>,-5\n2026-03-01,q,10\n")
+    b.write_text("Date,<b>x</b>,Total\n2025-01-05,q,0\n2025-03-02,z,4\n")
+    assert cli.main([str(a), "--against", str(b), "-o", str(out), "--lang", lang]) == 0
+    page = out.read_text()
+    assert "<script>1" not in page and "<b>x</b>" not in page and "nan" not in page.lower().replace("finans", "")
+    ElementTree.fromstring(re.search(r"<svg.*?</svg>", page, re.S)[0])
+    assert WORDS[lang]["new"] in page and "new / old" in page
+    assert cli.main([str(a), "--against", str(b), "-o", str(b)]) == 1 and b.read_text().startswith("Date")
+    assert cli.main([str(a), "--against", str(tmp_path / "none.csv")]) == 1
+
+
+def test_versus_on_the_command_line(tmp_path, capsys):
+    f = tmp_path / "s.xlsx"
+    f.write_bytes(excel([("2026", SALES, ""), ("2025", SALES, "")], WORDS_IN))
+    assert cli.main([str(f), "--sheet", "2026", "--against", str(f), "--against-sheet", "2025"]) == 0
+    assert "compared: 2026 with 2025" in capsys.readouterr().out
+    assert cli.main(["--demo", "against", "-o", str(tmp_path / "d.html")]) == 0
+    page = (tmp_path / "d.html").read_text()
+    assert "2025-01-01 – 2025-11-18" in page and "Cold brew" in page
+    for wrong in (["--demo", "--against", str(f)], [str(f), "--against-sheet", "2025"]):
+        with pytest.raises(SystemExit):
+            cli.main(wrong)
