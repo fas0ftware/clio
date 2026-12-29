@@ -57,13 +57,16 @@ def after(d: date, step: str) -> date:
     return date(n // 12, n % 12 + 1, 1)
 
 
+def step_for(span: int) -> str:
+    return "day" if span <= 45 else "week" if span <= 180 else "month" if span <= 1500 else "quarter" if span <= 5000 else "year"
+
+
 def over_time(days: list, amounts: list) -> Series | None:
     known = [(d, a) for d, a in zip(days, amounts) if d is not None and a is not None]
     if not known:
         return None
     first, last = min(d for d, _ in known), max(d for d, _ in known)
-    span = (last - first).days
-    step = "day" if span <= 45 else "week" if span <= 180 else "month" if span <= 1500 else "quarter" if span <= 5000 else "year"
+    step = step_for((last - first).days)
     if last.year > 9000:
         return None
     sums: dict = defaultdict(list)

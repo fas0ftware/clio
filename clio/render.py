@@ -9,6 +9,7 @@ from html import escape
 
 from .insight import Insight, nice_step, numbers_of
 from .table import Table, outliers
+from .versus import Pair, Versus, percent
 from .words import WORDS
 
 CSS = """
@@ -24,6 +25,8 @@ p{margin:.2rem 0}.mute{color:var(--mute);font-size:.88rem}
 svg{display:block;width:100%;height:auto;margin-top:.8rem;overflow:visible}svg text{fill:var(--mute);font-size:12px}svg .v{fill:var(--ink)}
 .g{stroke:var(--line)}.l{fill:none;stroke:var(--s1);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.a{fill:var(--s1);opacity:.1}
 .b{fill:var(--s1)}.r{fill:var(--rest)}.dot{fill:var(--s1);stroke:var(--card);stroke-width:2}.hit{fill:transparent;outline:none}
+.l2{fill:none;stroke:var(--rest);stroke-width:2;stroke-dasharray:5 4;stroke-linejoin:round}.key{display:inline-block;width:.8em;height:.8em;border-radius:3px;margin:0 .35em 0 0}
+.key+span{margin-right:1.1em}.k1{background:var(--s1)}.k2{background:var(--rest)}
 .x{stroke:none}.hit:hover+.x,.hit:focus+.x{stroke:var(--mute)}.hit:hover+.b,.hit:focus+.b,.hit:hover+.r,.hit:focus+.r{opacity:.75}
 details{margin-top:.7rem}summary{cursor:pointer;color:var(--mute);font-size:.88rem}.scroll{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:.88rem}th,td{text-align:left;padding:.4rem .6rem;border-top:1px solid var(--line);vertical-align:top}
@@ -160,10 +163,10 @@ class Report:
 
     # ---------- page ----------
     def card(self, title: str, chart: str, rows: list, heads: tuple, note: str = "", wide: bool = False) -> str:
-        body = "".join(f'<tr><td>{escape(a)}</td><td class="n">{escape(b)}</td></tr>' for a, b in rows)
+        body = "".join(f'<tr><td>{escape(a)}</td>' + "".join(f'<td class="n">{escape(b)}</td>' for b in rest) + "</tr>" for a, *rest in rows)
+        others = "".join(f'<th class="n">{escape(h)}</th>' for h in heads[1:])
         return (f'<section{" class=wide" if wide else ""}><h2>{escape(title)}</h2>{f"<p class=mute>{escape(note)}</p>" if note else ""}<div class="chart">{chart}</div>'
-                f'<details><summary>{self.w["table"]}</summary><div class="scroll"><table><thead><tr><th>{escape(heads[0])}</th>'
-                f'<th class="n">{escape(heads[1])}</th></tr></thead><tbody>{body}</tbody></table></div></details></section>')
+                f'<details><summary>{self.w["table"]}</summary><div class="scroll"><table><thead><tr><th>{escape(heads[0])}</th>{others}</tr></thead><tbody>{body}</tbody></table></div></details></section>')
 
     def kpis(self) -> str:
         w = self.w
@@ -175,9 +178,13 @@ class Report:
         if s and s.change is not None:
             arrow = "▲" if s.change > 0 else "▼" if s.change < 0 else "="
             items.append((f"{arrow} {self.num(abs(s.change), 1)}%", w["change"].format(step=w[s.step])))
+        return self.tiles(items)
+
+    @staticmethod
+    def tiles(items: list) -> str:
         return "".join(f'<div class="kpi"><b>{escape(v)}</b><span class="mute">{escape(k)}</span></div>' for v, k in items)
 
-    def quality(self, wide: bool) -> str:
+    def quality(self, wide: bool, title: str = "") -> str:
         w, t = self.w, self.t
         notes = [w[k].format(n=self.num(n)) for k, n in (("duplicates", t.duplicates), ("ragged", t.ragged)) if n] or [w["clean"]]
         rows = []
@@ -192,7 +199,7 @@ class Report:
                 remarks.insert(0, f"{self.period(min(known), 'day')} – {self.period(max(known), 'day')}")
             rows.append(f'<tr><td>{escape(c.name)}</td><td>{w[c.kind]}</td><td class="n">{self.num(c.missing)}</td>'
                         f'<td class="n">{self.num(c.unique)}</td><td>{escape("; ".join(remarks))}</td></tr>')
-        return (f'<section{" class=wide" if wide else ""}><h2>{w["quality"]}</h2><p class="mute">{escape(" ".join(notes))}</p><div class="scroll"><table><thead><tr>'
+        return (f'<section{" class=wide" if wide else ""}><h2>{escape(title or w["quality"])}</h2><p class="mute">{escape(" ".join(notes))}</p><div class="scroll"><table><thead><tr>'
                 f'<th>{w["column"]}</th><th>{w["kind"]}</th><th class="n">{w["missing"]}</th><th class="n">{w["unique"]}</th><th>{w["remark"]}</th>'
                 f'</tr></thead><tbody>{"".join(rows)}</tbody></table></div></section>')
 
@@ -210,9 +217,118 @@ class Report:
         if i.histogram:
             cards.append(self.card(w["spread"].format(m=self.measure), self.columns(),
                                    [(f"{self.num(a)} – {self.num(b)}", self.num(n)) for a, b, n in i.histogram], (w["range"], w["rows"]), w["spread_sub"]))
+        return self.page(w["made"].format(f=self.source), self.kpis(), "".join(cards) + self.quality((len(cards) - bool(i.series)) % 2 == 0))
+
+    def page(self, made: str, kpis: str, cards: str) -> str:
         digest = base64.b64encode(hashlib.sha256(JS.encode()).digest()).decode()   # only this one script may run
         return (f'<!doctype html>\n<html lang="{self.lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
                 f'<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'sha256-{digest}\'">'
                 f"<title>{escape(self.title)}</title><style>{CSS}</style></head><body><main><h1>{escape(self.title)}</h1>"
-                f'<p class="mute">{escape(w["made"].format(f=self.source))}</p><div class="kpis">{self.kpis()}</div>'
-                f'<div class="grid">{"".join(cards)}{self.quality((len(cards) - bool(i.series)) % 2 == 0)}</div></main><div id="tip" hidden></div><script>{JS}</script></body></html>')
+                f'<p class="mute">{escape(made)}</p><div class="kpis">{kpis}</div>'
+                f'<div class="grid">{cards}</div></main><div id="tip" hidden></div><script>{JS}</script></body></html>')
+
+
+class VersusReport(Report):
+    """The same page for two files: the new one in colour, the older one in grey."""
+
+    def __init__(self, table: Table, insight: Insight, versus: Versus, old: Table, names: tuple[str, str], title: str = "", lang: str = "en"):
+        super().__init__(table, insight, names[0], title or f"{names[0]} / {names[1]}", lang)
+        self.v, self.old, self.names = versus, old, names
+
+    def percent(self, change: float | None, new: float = 0) -> str:
+        if change is None:
+            return self.w["new"] if new else "–"
+        arrow = "▲" if change > 0 else "▼" if change < 0 else "="
+        return f"{arrow} {self.num(abs(change), 0 if abs(change) >= 100 else 1)}%"
+
+    def key(self) -> str:
+        return f'<p class="mute"><i class="key k1"></i><span>{escape(self.names[0])}</span><i class="key k2"></i><span>{escape(self.names[1])}</span></p>'
+
+    def facts(self, p: Pair) -> list[str]:
+        return [self.num(p.new), self.num(p.old), self.percent(p.change, p.new)]
+
+    def tip(self, p: Pair) -> str:
+        return f"{self.num(p.new)} / {self.num(p.old)} ({self.percent(p.change, p.new)})"
+
+    def periods(self, p: Pair) -> str:
+        new, old = (self.period(d, self.v.step) for d in p.label)
+        return new if new == old else f"{new} / {old}"
+
+    def lines(self) -> str:
+        pairs = self.v.series
+        w, h, left, right, top, bottom = 1000, 260, 58, 960, 22, 226
+        every_value = [x for p in pairs for x in (p.new, p.old)]
+        ticks = self.scale(min(every_value), max(every_value))
+        gap = (right - left) / (len(pairs) - 1)
+
+        def y(v):
+            return bottom - (v - ticks[0]) / (ticks[-1] - ticks[0]) * (bottom - top)
+
+        def path(values):
+            return " ".join(f"{left + i * gap:.1f},{y(v):.1f}" for i, v in enumerate(values))
+        every = max(1, math.ceil(len(pairs) / 9))
+        labels = "".join(f'<text x="{left + i * gap:.1f}" y="{h - 12}" text-anchor="middle">{self.period(pairs[i].label[0], self.v.step)}</text>'
+                         for i in range(0, len(pairs), every))
+        hits = "".join(self.hit(left + i * gap - gap / 2, top, gap, bottom - top, self.tip(p), self.periods(p))
+                       + f'<line class="x" x1="{left + i * gap:.1f}" x2="{left + i * gap:.1f}" y1="{top}" y2="{bottom}"/>' for i, p in enumerate(pairs))
+        return (f'<svg viewBox="0 0 {w} {h}">{self.frame(ticks, y, left, right)}{labels}{hits}'
+                f'<polyline class="l2" points="{path([p.old for p in pairs])}" pointer-events="none"/>'
+                f'<polyline class="l" points="{path([p.new for p in pairs])}" pointer-events="none"/></svg>')
+
+    def pair_bars(self, pairs: list[Pair]) -> str:
+        w, row, left, right = 560, 40, 170, 440
+        values = [x for p in pairs for x in (p.new, p.old)]
+        low, high = min(0.0, *values), max(0.0, *values)
+        unit = (right - left) / ((high - low) or 1)
+        zero = left - low * unit
+        out = []
+        for i, p in enumerate(pairs):
+            yy = i * row + 5
+            short = p.label if len(p.label) <= 22 else p.label[:21] + "…"
+            out.append(f'<text x="160" y="{yy + 18}" text-anchor="end" class="v">{escape(short)}</text>' + self.hit(0, i * row, w, row, self.tip(p), p.label))
+            for v, css, at, thick in ((p.new, "b", yy, 16), (p.old, "r", yy + 18, 9)):
+                size = abs(v) * unit
+                if size:
+                    out.append(f'<rect class="{css}" pointer-events="none" x="{min(zero, zero + v * unit):.1f}" y="{at}" width="{max(1.5, size):.1f}" height="{thick}" rx="2"/>')
+            edge = zero + max(0.0, p.new, p.old) * unit + 7
+            out.append(f'<text x="{edge:.1f}" y="{yy + 18}">{self.short(p.new)} {self.percent(p.change, p.new)}</text>')
+        height = len(pairs) * row
+        return f'<svg viewBox="0 0 {w} {height + 2}">{"".join(out)}<line class="g" x1="{zero:.1f}" x2="{zero:.1f}" y1="0" y2="{height}"/></svg>'
+
+    def kpis(self) -> str:
+        v, w, items = self.v, self.w, []
+
+        def add(name, new, old):
+            items.append((self.short(new), f"{name}: {self.percent(percent(new, old), new)} ({self.names[1]}: {self.short(old)})"))
+        if self.i.measure and v.new_values and v.old_values:
+            new, old = numbers_of(v.new_values), numbers_of(v.old_values)
+            for key in ("sum", "mean", "median"):
+                add(f"{self.measure}, {w[key]}", new[key], old[key])
+        add(w["rows"], len(v.new_values), len(v.old_values))
+        return self.tiles(items)
+
+    def notes(self) -> str:
+        v, w, out = self.v, self.w, []
+        if v.new_span and v.old_span:
+            spans = [f"{self.period(a, 'day')} – {self.period(b, 'day')}" for a, b in (v.new_span, v.old_span)]
+            out.append(w["compared"].format(new=spans[0], old=spans[1]))
+        for text, counts in ((w["left_out"], v.left_out), (w["undated"], v.undated)):
+            if any(counts):
+                out.append(text.format(new=self.num(counts[0]), old=self.num(counts[1])))
+        return " ".join(out)
+
+    def html(self) -> str:
+        w, v, cards = self.w, self.v, []
+        heads = (*self.names, w["difference"])
+        if v.series:
+            cards.append(self.card(w["over"].format(m=self.measure, step=w[v.step]), self.key() + self.lines(),
+                                   [(self.periods(p), *self.facts(p)) for p in v.series], (w[v.step], *heads),
+                                   w["open"].format(step=w[v.step]) if v.last_open else "", True))
+        for name, pairs in v.groups:
+            if pairs:
+                cards.append(self.card(w["by"].format(m=self.measure, g=name), self.key() + self.pair_bars(pairs),
+                                       [(p.label, *self.facts(p)) for p in pairs], (name, *heads)))
+        older = Report(self.old, self.i, self.names[1], lang=self.lang)
+        quality = "".join(r.quality(True, f"{w['quality']}: {n}") for r, n in ((self, self.names[0]), (older, self.names[1])))
+        made = f"{w['made'].format(f=' + '.join(self.names))}. {self.notes()}".strip()
+        return self.page(made, self.kpis(), "".join(cards) + quality)
