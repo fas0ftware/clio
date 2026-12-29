@@ -1,6 +1,6 @@
 [project]
 name = "clio"
-version = "0.2.0"
+version = "0.3.0"
 description = "Turn a CSV file into one readable, self-contained HTML report with charts"
 readme = "README.md"
 license = "MIT"
