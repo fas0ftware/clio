@@ -1,6 +1,6 @@
 # Clio
 
-![Version](https://img.shields.io/badge/version-0.2.0-blue)
+![Version](https://img.shields.io/badge/version-0.3.0-blue)
 ![Python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![Dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-green)
@@ -21,6 +21,20 @@ python3 -m clio sales.csv                    # writes sales.html
 python3 -m clio sales.xlsx --sheet 2026      # Excel: one sheet (default: the first one with cells)
 python3 -m clio sales.csv --measure Total --date Date --by Product --by City --lang tr
 ```
+
+Two files side by side, such as this year against last:
+
+```sh
+python3 -m clio 2026.csv --against 2025.csv
+python3 -m clio sales.xlsx --sheet 2026 --against sales.xlsx --against-sheet 2025
+python3 -m clio --demo against
+```
+
+![This year of the café against last year](docs/against.png)
+
+Only the dates both files cover are added up, so eleven months are never compared with twelve; the report says which dates
+those are and how many rows were left out. Years are matched by the calendar, other files (March against February) from
+their first day.
 
 Without options it picks the likeliest number, the first date and up to four groups.
 
@@ -56,12 +70,9 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-## Roadmap
-
-- Two files side by side: this year against last.
-
 ## Changes
 
+- **0.3.0** – `--against`: two files side by side.
 - **0.2.0** – Excel files. Checked against files written by LibreOffice, openpyxl and XlsxWriter: the same table as the CSV.
 - **0.1.0** – First version.
 
